@@ -5,8 +5,8 @@ go 1.27.0
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.11.10
-	github.com/chromedp/cdproto v0.160.8
-	github.com/chromedp/chromedp v0.24.0
+	github.com/chromedp/cdproto v0.160.12
+	github.com/chromedp/chromedp v0.24.2
 	github.com/dop251/goja v0.0.0-20261122185237-35fdc4b88e39
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
