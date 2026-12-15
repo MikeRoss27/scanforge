@@ -1,9 +1,7 @@
 package console
 
 import (
-	"sort"
 	"strconv"
-	"strings"
 )
 
 // modulePhase buckets every integrated module into a pipeline phase. The
@@ -35,30 +33,27 @@ var modulePhase = map[string]string{
 	"nuclei":        "VULNERABILITY ANALYSIS",
 }
 
-// phaseOrder is the canonical left-to-right order of pipeline phases. A wave
-// can mix independent phases (ports and web surface often run together), so
-// the header joins them instead of pretending the first module describes the
-// whole wave.
+// phaseOrder is the canonical left-to-right order of pipeline phases.
 var phaseOrder = []string{"DISCOVERY", "RESOLUTION", "PORTS", "WEB SURFACE", "VULNERABILITY ANALYSIS"}
 
-// phaseFor derives the phase label of a wave from its module list. Unknown
-// modules yield no phase (no fake headers for pipelines ScanForge does not
-// know); mixed waves list every phase they actually run.
-func phaseFor(modules []string) string {
-	seen := map[string]bool{}
-	var phases []string
+// nextPhase returns the earliest phase of a wave that lies strictly after
+// the phase weight already shown, or "" when the wave only runs phases the
+// reader has already seen. Headers therefore only ever move forward: waves
+// mix phases (a late screenshot pass, a crawl next to nuclei), and printing
+// every mix made the separators jump back and forth. Unknown modules never
+// produce a header.
+func nextPhase(modules []string, shown int) string {
+	best, bestWeight := "", len(phaseOrder)
 	for _, name := range modules {
 		phase, ok := modulePhase[name]
-		if !ok || seen[phase] {
+		if !ok {
 			continue
 		}
-		seen[phase] = true
-		phases = append(phases, phase)
+		if w := phaseWeight(phase); w > shown && w < bestWeight {
+			best, bestWeight = phase, w
+		}
 	}
-	sort.Slice(phases, func(i, j int) bool {
-		return phaseWeight(phases[i]) < phaseWeight(phases[j])
-	})
-	return strings.Join(phases, " · ")
+	return best
 }
 
 func phaseWeight(phase string) int {

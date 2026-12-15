@@ -39,11 +39,10 @@ type progressTracker struct {
 	spinner SpinnerStyle
 
 	// expected is the number of modules the run selected (0 when unknown);
-	// started counts modules that started so far. Together they tell when the
-	// module on screen is really the last one, not just the only one running
-	// while others wait for its output.
+	// done counts modules that reached a final state (completed, failed or
+	// skipped), so the line can show overall progress as done/expected.
 	expected int
-	started  int
+	done     int
 }
 
 func newProgressTracker(spinner SpinnerStyle) *progressTracker {
@@ -68,12 +67,14 @@ func (p *progressTracker) start(name string, now time.Time) {
 	}
 	p.active[name] = &activeModule{start: now}
 	p.order = append(p.order, name)
-	p.started++
 }
 
+// finish records a module's final state. Skipped modules never started, but
+// they still count towards overall progress.
 func (p *progressTracker) finish(name string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.done++
 	delete(p.active, name)
 	for i, n := range p.order {
 		if n == name {
@@ -114,17 +115,30 @@ func (p *progressTracker) running() bool {
 	return len(p.active) > 0
 }
 
-// lastModuleLocked reports whether the single running module is the last
-// one of the run: every selected module has started and only it remains.
-func (p *progressTracker) lastModuleLocked() bool {
-	return len(p.active) == 1 && p.expected > 1 && p.started >= p.expected
+// focusLocked picks the module the line details: the first running module
+// that reports a real counter, else the longest-running one. Picking by
+// start order keeps the focus stable between redraws instead of jumping.
+func (p *progressTracker) focusLocked() string {
+	for _, name := range p.order {
+		if p.active[name].total > 0 {
+			return name
+		}
+	}
+	return p.order[0]
 }
 
-// view renders the status text and real module counters. The renderer places
-// it next to the generated forge sprite, or prefixes a classic spinner on
-// terminals below 50 columns. All output is bounded by the available width:
-// optional parts (bar, message, ETA, "last module") are only added when they
-// fit, in that order of priority.
+// view renders the status line, e.g.
+//
+//	◐ [0/32]  subfinder · ctlogs · gau   00:10
+//	◐ [7/32]  nuclei ▕██░░░░░░░░▏ 24% 1240/5000 requests · ETA 06:40  │  katana · ffuf   02:13
+//
+// Overall progress (modules done/selected) leads, the running modules
+// follow, and one timer (the oldest running module) closes the line. When a
+// module reports a real counter it is detailed first and the others are
+// listed after a divider; otherwise every running module is a peer. The
+// line never invents numbers and stays within the width: the counter
+// details are kept by priority (percent, counts, message, ETA, bar) and the
+// other names collapse into "+N".
 func (p *progressTracker) view(now time.Time, width int, th theme) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -132,7 +146,6 @@ func (p *progressTracker) view(now time.Time, width int, th theme) string {
 		return ""
 	}
 
-	elapsed := formatElapsed(now.Sub(p.active[p.order[0]].start))
 	prefix := p.spinner.styledFrame(now, th)
 	avail := max(10, width-1)
 	if p.spinner == SpinnerForge && width >= 50 {
@@ -141,55 +154,99 @@ func (p *progressTracker) view(now time.Time, width int, th theme) string {
 		avail = max(10, width-forgeWidth-3)
 	}
 
-	if len(p.order) > 1 {
-		text := prefix + strings.Join(p.order, " · ")
-		if elapsed != "" {
-			text += " · " + elapsed
-		}
-		return ansi.Truncate(text, avail, "…")
+	tail := "   " + th.Dim(formatElapsed(now.Sub(p.active[p.order[0]].start)))
+	b := lineBuilder{avail: avail - ansi.StringWidth(tail)}
+	b.mandatory(prefix)
+	if p.expected > 0 {
+		b.mandatory(th.Subtle("["+itoa(min(p.done, p.expected))+"/"+itoa(p.expected)+"]") + "  ")
 	}
 
-	name := p.order[0]
-	m := p.active[name]
-	b := lineBuilder{avail: avail}
-	b.mandatory(prefix + padName(name))
-
-	if m.total > 0 {
-		b.mandatory(itoa(m.current) + "/" + itoa(m.total) + unitSuffix(m.unit))
-		percent := m.current * 100 / m.total
-		pct := " " + itoa(percent) + "%"
-		bar := " " + progressBar(percent, th) + pct
-		// We print our own percentage, so drop the module's copy to avoid
-		// "34% · 34%".
-		message := stripPercents(m.message)
-		if message != "" {
-			message = " · " + message
+	focus := p.focusLocked()
+	others := make([]string, 0, len(p.order)-1)
+	for _, name := range p.order {
+		if name != focus {
+			others = append(others, name)
 		}
-		tail := " · " + elapsed
-		// The module's message (matches, rate, phase) carries more than the
-		// bar: show the bar only when everything else still fits next to it.
-		if b.fits(bar + message + tail) {
-			b.mandatory(bar + message)
-		} else {
-			b.optional(pct)
-			if message != "" {
-				b.optional(message)
-			}
-		}
-		b.mandatory(tail)
-		if eta := m.eta(now); eta > 0 {
-			b.optional(" · ETA " + formatElapsed(eta))
-		}
+	}
+	if m := p.active[focus]; m.total > 0 {
+		lead := "  " + th.Dim("│") + "  "
+		p.counterBlockLocked(&b, focus, m, now, th, reserveFor(lead, others))
+		appendNames(&b, others, lead, lead, th)
 	} else {
+		b.mandatory(focus)
 		if m.message != "" {
-			b.optional(m.message + " · ")
+			b.optional(" " + th.Dim(m.message))
 		}
-		b.mandatory(elapsed)
+		appendNames(&b, others, th.Dim(" · "), " ", th)
 	}
-	if p.lastModuleLocked() {
-		b.optional(" · " + th.Subtle("last module running"))
-	}
+	b.avail = avail
+	b.mandatory(tail)
 	return ansi.Truncate(b.String(), avail, "…")
+}
+
+// reserveFor is the width kept free for the shortest form of the other
+// running modules ("  │  +3"), so counter details never push them out.
+func reserveFor(lead string, others []string) int {
+	if len(others) == 0 {
+		return 0
+	}
+	return ansi.StringWidth(lead + "+" + itoa(len(others)))
+}
+
+// counterBlockLocked renders the focus module with its real counter:
+// "nuclei ▕██░░░░░░░░▏ 24% 1240/5000 requests · 1 matched · ETA 06:40".
+// The name and percentage always show; the other parts are added by
+// priority while they fit (the module's own message, such as matches or
+// rate, says more than the bar), then printed in reading order.
+func (p *progressTracker) counterBlockLocked(b *lineBuilder, name string, m *activeModule, now time.Time, th theme, reserve int) {
+	percent := m.current * 100 / m.total
+	pct := itoa(percent) + "%"
+	room := b.avail - b.used - reserve - ansi.StringWidth(name+" "+pct)
+
+	counts := " " + itoa(m.current) + "/" + itoa(m.total) + unitSuffix(m.unit)
+	eta := ""
+	if d := m.eta(now); d > 0 {
+		eta = th.Dim(" · ") + "ETA " + formatElapsed(d)
+	}
+	bar := progressBar(percent, th) + " "
+	// We print our own percentage, so drop the module's copy to avoid
+	// "34% · 34%".
+	message := ""
+	if msg := stripPercents(m.message); msg != "" {
+		message = th.Dim(" · ") + msg
+	}
+	keep := map[*string]bool{}
+	for _, part := range []*string{&counts, &message, &eta, &bar} {
+		if w := ansi.StringWidth(*part); *part != "" && w <= room {
+			keep[part], room = true, room-w
+		}
+	}
+	use := func(part *string) string {
+		if keep[part] {
+			return *part
+		}
+		return ""
+	}
+	b.mandatory(name + " " + use(&bar) + pct + use(&counts) + use(&message) + use(&eta))
+}
+
+// appendNames lists the other running modules after lead, dropping names
+// from the end into a "+N" count when the full list does not fit; a fully
+// collapsed list ("+3") follows collapsedLead instead.
+func appendNames(b *lineBuilder, names []string, lead, collapsedLead string, th theme) {
+	if len(names) == 0 {
+		return
+	}
+	for shown := len(names); shown > 0; shown-- {
+		text := lead + strings.Join(names[:shown], th.Dim(" · "))
+		if shown < len(names) {
+			text += th.Dim(" +" + itoa(len(names)-shown))
+		}
+		if b.optional(text) {
+			return
+		}
+	}
+	b.optional(collapsedLead + th.Dim("+"+itoa(len(names))))
 }
 
 // eta extrapolates the remaining time from the rate observed since the first
@@ -287,15 +344,6 @@ func unitSuffix(unit string) string {
 		return ""
 	}
 	return " " + unit
-}
-
-// padName aligns single-module progress lines with the module name column.
-func padName(name string) string {
-	pad := nameColumn - len([]rune(name))
-	if pad < 1 {
-		pad = 1
-	}
-	return name + strings.Repeat(" ", pad)
 }
 
 // formatElapsed renders the volatile line timer as mm:ss (h:mm:ss beyond an

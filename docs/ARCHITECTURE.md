@@ -82,12 +82,19 @@ and `internal/console` decides how those look:
 
 - phases are derived from each batch the scheduler dispatches
   (`DISCOVERY`, `RESOLUTION`, `PORTS`, `WEB SURFACE`, `VULNERABILITY ANALYSIS`)
-  and printed as one-line separators; a batch that mixes independent phases
-  lists them (`PORTS · WEB SURFACE`), and no phase is shown when the batch
-  only contains unknown modules. Verbose wave numbers refer to the static DAG
-  plan and do not act as runtime barriers
-- module lifecycle lines carry `[RUN]` / `[OK]` / `[ERR]` / `[SKP]` / `[WRN]`
-  tags, dim timestamps (`HH:MM:SS`) and adaptive columns
+  and printed as one-line separators that only ever move forward: a batch
+  shows the earliest phase it runs that is later than the one on screen, and
+  a batch of phases already seen (a late screenshot or crawl pass) prints
+  under the current header instead of jumping back. No phase is shown when
+  the batch only contains unknown modules. Verbose wave numbers refer to the
+  static DAG plan and do not act as runtime barriers
+- module lifecycle lines carry `[OK]` / `[ERR]` / `[SKP]` / `[WRN]` tags, dim
+  timestamps (`HH:MM:SS`) and adaptive columns. `[RUN]` lines are printed on
+  pipes, CI and at `-v` only: on an interactive terminal the status line
+  already shows what is running
+- warnings and errors wrap under the message column instead of being
+  truncated (their tail is usually the fix); other event lines stay one
+  grep-able line
 - medium/low/info findings render compactly with their actual evidence
   (exposed email, secret, internal host, version); identical values are
   counted but printed once, and a per-type cap stops a leaky page from
@@ -99,17 +106,29 @@ and `internal/console` decides how those look:
   grouped from the final `report.json` (source/title/severity) so its counts
   always agree with the severity totals shown above it, instead of the
   live event stream, which can lag or double-count
-- a compact volatile loading block is drawn only on interactive terminals
-  (never on pipes, CI runners or in quiet mode). A canonical hammer and anvil come from an
-  embedded imagegen sprite sheet. Forty poses are sampled once along a rigid
-  pivot rotation into a 16-column, 6-row terminal image. The 25 Hz cycle uses
-  anticipation, an accelerated downswing, recoil and an eased return; it lasts
-  1.6 seconds. Each redraw uses one terminal write to reduce flicker. Steel, wood and embers have truecolor / ANSI-256 palettes;
-  monochrome terminals retain the silhouette. Status and real module counters
-  appear alongside the sprite; below 50 columns a single-line spinner is used.
-  The stationary anvil is shared across poses to avoid wobble. Before each
-  event the entire block is cleared, preserving scrollback. The large smith
-  stays in the startup banner (`SCANFORGE_SPINNER=forge|dots|off`).
+- a single volatile status line is drawn only on interactive terminals
+  (never on pipes, CI runners or in quiet mode):
+  `━━━─── [0/32]  subfinder · ctlogs · gau   00:10`, or, once a module reports a
+  real counter,
+  `─━━━── [7/32]  nuclei ▕██░░░░░░░░▏ 24% 1240/5000 requests · 1 matched · ETA 06:40  │  katana · ffuf   02:13`.
+  Overall progress (modules done/selected) leads, the running modules
+  follow and one timer (the oldest running module) closes the line. The
+  counter details are kept by priority (percent, counts, the module's own
+  message, ETA, bar) and the other names collapse into `+N` when the width
+  runs out. It never invents numbers: counters, bar and ETA only appear once
+  a module reports them. It opens with an ember comet sweeping a six-cell
+  track back and forth like a scanner beam (hot head, fading two-cell
+  trail, truecolor / ANSI-256 palettes; `━` on `─` without colors)
+- `SCANFORGE_SPINNER=forge` opts into the multi-row pixel-art hammer and
+  anvil instead of the comet (`dots` selects the classic quarter-circle
+  spinner, `off` hides the animation). Forty poses
+  sampled from an embedded imagegen sprite sheet form a 16-column, 6-row
+  image on a 1.6 s cycle with truecolor / ANSI-256 palettes, drawn next to
+  the status text in one synchronized terminal write. It is not the default
+  because redrawing six rows makes the scrollback jump on terminals without
+  synchronized updates; the large smith stays in the startup banner
+- the closing rule carries the outcome and the duration
+  (`── SCAN COMPLETE · 4m 38s ──`), so the summary does not repeat them
 - verbosity is structured: `-v` adds wave numbers, `-vv` echoes the commands
   executed by external tools, `-vvv` adds their stdout/stderr redirection
   details; `-q` keeps findings, warnings, errors and the final summary only
@@ -117,7 +136,9 @@ and `internal/console` decides how those look:
   wrap or shorten accordingly (verified from 40 to 160 columns)
 
 Dry-run commands are printed through the renderer as an unframed,
-unwrapped transcript (so they stay copy/pasteable) and phase separators wait
+unwrapped transcript (so they stay copy/pasteable). Run-directory paths are
+shortened to `$RUN/...` after a single `$ RUN=<run dir>` line, so the
+transcript still runs as printed when pasted in order. Phase separators wait
 for the first visible line of their wave — a wave with no output never leaves
 a dangling header. Module failures are rendered only by the console: the
 orchestrator no longer writes raw `ERROR:` lines to stderr alongside the

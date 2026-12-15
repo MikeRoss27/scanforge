@@ -78,7 +78,13 @@ func (r *Renderer) PrintSummary(s Summary) {
 	r.stopTickerLocked()
 	r.pendingPhase, r.pendingWave = "", 0
 
-	rows := []string{r.th.rule(scanTitle(s.Status), r.ruleWidth()), ""}
+	// The title carries the outcome and the duration, so the block does not
+	// repeat them as Status/Duration rows above the closing [OK] line.
+	title := scanTitle(s.Status)
+	if s.Duration > 0 {
+		title += " · " + humanDuration(s.Duration)
+	}
+	rows := []string{r.th.rule(title, r.ruleWidth()), ""}
 	rows = append(rows, r.summaryRows(s)...)
 	r.writeRowsLocked(rows)
 	r.printClosingEvent(s)
@@ -108,10 +114,6 @@ func (r *Renderer) summaryRows(s Summary) []string {
 	}
 
 	row("Target", s.Target)
-	if s.Modules > 0 || s.Duration > 0 {
-		row("Duration", humanDuration(s.Duration))
-	}
-	row("Status", r.statusLabel(s.Status))
 	if s.Modules > 0 {
 		modulesLine := fmt.Sprintf("%d/%d completed", s.Completed, s.Modules)
 		if s.NotApplicable > 0 {
@@ -216,23 +218,6 @@ func padLabel(label string) string {
 		pad = 1
 	}
 	return strings.Repeat(" ", pad)
-}
-
-// statusLabel colors the run status; the word itself stays plain so grep
-// and log parsing keep working.
-func (r *Renderer) statusLabel(status string) string {
-	switch status {
-	case "completed":
-		return r.th.Green(status)
-	case "partial":
-		return r.th.Yellow(status)
-	case "aborted":
-		return r.th.Orange(status)
-	case "failed":
-		return r.th.Red(status)
-	default:
-		return r.th.Subtle(status)
-	}
 }
 
 // printClosingEvent writes the final tagged line of the run.

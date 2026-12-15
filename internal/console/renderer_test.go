@@ -482,14 +482,14 @@ func TestPhaseHeaderWaitsForFirstVisibleLine(t *testing.T) {
 	}
 }
 
-func TestMixedWaveHeaderListsPhases(t *testing.T) {
+func TestMixedWaveHeaderShowsEarliestNewPhase(t *testing.T) {
 	var buf bytes.Buffer
 	r := newTestRenderer(t, &buf, nil)
 	r.Handle(orchestrator.WaveStartEvent{Wave: 8, Modules: []string{"httpcheck", "nuclei"}})
 	r.Handle(orchestrator.ModuleStartEvent{Name: "nuclei"})
 	out := buf.String()
-	if !strings.Contains(out, "── WEB SURFACE · VULNERABILITY ANALYSIS") {
-		t.Errorf("mixed wave header missing:\n%s", out)
+	if !strings.Contains(out, "── WEB SURFACE ─") || strings.Contains(out, "·") {
+		t.Errorf("mixed wave should show one header, its earliest phase:\n%s", out)
 	}
 	if !strings.Contains(out, "[RUN] nuclei") {
 		t.Errorf("module line lost its header:\n%s", out)
@@ -522,10 +522,8 @@ func TestSummaryCompletedRun(t *testing.T) {
 	})
 	out := buf.String()
 	for _, want := range []string{
-		"── SCAN COMPLETE",
+		"── SCAN COMPLETE · 4m 38s ─",
 		"Target", "example.com",
-		"Duration", "4m 38s",
-		"Status", "completed",
 		"Modules", "14/14 completed",
 		"Assets", "34 assets",
 		"Alive", "17 hosts",
@@ -544,6 +542,11 @@ func TestSummaryCompletedRun(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q:\n%s", want, out)
+		}
+	}
+	for _, redundant := range []string{"Duration", "Status"} {
+		if strings.Contains(out, redundant) {
+			t.Errorf("summary repeats %q, already carried by the title:\n%s", redundant, out)
 		}
 	}
 }
@@ -906,20 +909,47 @@ func TestProgressTrackerETA(t *testing.T) {
 	}
 }
 
-func TestProgressTrackerLastModule(t *testing.T) {
+func TestProgressTrackerShowsOverallProgress(t *testing.T) {
 	now := fixedClock()
 	p := newProgressTracker(SpinnerForge)
 	p.setExpected(3)
 	p.start("katana", now)
 	p.start("nuclei", now)
 	p.finish("katana")
-	if view := p.view(now, 120, newTheme(false)); strings.Contains(view, "last module") {
-		t.Errorf("a module is still pending, yet the line claims the last one: %q", view)
+	if view := p.view(now, 120, newTheme(false)); !strings.HasPrefix(view, "[1/3]  nuclei   00:00") {
+		t.Errorf("overall progress missing: %q", view)
 	}
-	p.start("nmap", now)
+	// A skipped module never starts but still counts as done.
 	p.finish("nmap")
-	if view := p.view(now.Add(12*time.Minute), 120, newTheme(false)); !strings.Contains(view, "nuclei") || !strings.Contains(view, "last module running") {
-		t.Errorf("last running module not flagged: %q", view)
+	if view := p.view(now.Add(12*time.Minute), 120, newTheme(false)); !strings.HasPrefix(view, "[2/3]  nuclei   12:00") {
+		t.Errorf("overall progress not advanced by a skipped module: %q", view)
+	}
+}
+
+func TestProgressTrackerFocusesModuleWithCounter(t *testing.T) {
+	now := fixedClock()
+	p := newProgressTracker(SpinnerForge)
+	p.start("katana", now)
+	p.start("nuclei", now.Add(5*time.Second))
+	p.update(orchestrator.ModuleProgressEvent{Name: "nuclei", Current: 50, Total: 100, Unit: "requests"}, now.Add(10*time.Second))
+	view := p.view(now.Add(10*time.Second), 160, newTheme(false))
+	if view != "nuclei ▕█████░░░░░▏ 50% 50/100 requests  │  katana   00:10" {
+		t.Errorf("focus should be the module reporting a counter, others listed after: %q", view)
+	}
+}
+
+func TestProgressTrackerCollapsesOthersWhenNarrow(t *testing.T) {
+	now := fixedClock()
+	p := newProgressTracker(SpinnerForge)
+	for _, name := range []string{"katana", "nuclei", "ffuf", "whatweb", "wafw00f"} {
+		p.start(name, now)
+	}
+	view := p.view(now.Add(time.Minute), 52, newTheme(false))
+	if ansi.StringWidth(view) > 51 {
+		t.Errorf("view exceeds the width budget (%d): %q", ansi.StringWidth(view), view)
+	}
+	if !strings.Contains(view, "+") || !strings.HasPrefix(view, "katana") {
+		t.Errorf("other modules should collapse into a +N count: %q", view)
 	}
 }
 
@@ -944,8 +974,8 @@ func TestProgressTrackerMultipleModules(t *testing.T) {
 	p.start("katana", now)
 	p.start("nuclei", now)
 	view := p.view(now.Add(10*time.Second), 80, newTheme(false))
-	if !strings.Contains(view, "katana · nuclei") {
-		t.Errorf("concurrent modules not joined on the volatile line: %q", view)
+	if view != "katana · nuclei   00:10" {
+		t.Errorf("concurrent modules should read as peers with one timer: %q", view)
 	}
 }
 

@@ -96,7 +96,10 @@ func (r *Renderer) renderEvent(ev orchestrator.Event) []string {
 	case orchestrator.WaveStartEvent:
 		return nil // phases are rendered by the wave handler in Handle
 	case orchestrator.ModuleStartEvent:
-		if !r.showLifecycle {
+		// On an interactive terminal the live status line already shows what
+		// is running; a [RUN] line per module would double the log. Pipes, CI
+		// and -v keep it, since there is no status line there.
+		if !r.showLifecycle || (r.volatileAllowed() && r.verbosity < Verbose) {
 			return nil
 		}
 		return []string{r.lifecycleLine(TagRun, e.Name, "", 0)}

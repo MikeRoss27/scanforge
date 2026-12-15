@@ -7,9 +7,11 @@ import (
 )
 
 // wrapLine breaks a rendered line wider than the terminal into multiple
-// rows of at most width cells. Continuation rows are prefixed with indent
-// spaces so wrapped log lines stay aligned under their message column.
-// Lines that fit are returned unchanged.
+// rows of at most width cells, at word boundaries (words longer than a row,
+// such as URLs, are still cut). The first row uses the full width;
+// continuation rows are prefixed with indent spaces so wrapped log lines
+// stay aligned under their message column. Lines that fit are returned
+// unchanged.
 func wrapLine(s string, width, indent int) []string {
 	if width <= 0 || ansi.StringWidth(s) <= width {
 		return []string{s}
@@ -21,7 +23,11 @@ func wrapLine(s string, width, indent int) []string {
 	if avail < 10 {
 		avail, indent = width, 0
 	}
-	rows := strings.Split(ansi.Hardwrap(s, avail, true), "\n")
+	rows := strings.SplitN(ansi.Wrap(s, width, ""), "\n", 2)
+	if len(rows) == 2 {
+		rest := strings.TrimLeft(rows[1], " ")
+		rows = append(rows[:1], strings.Split(ansi.Wrap(rest, avail, ""), "\n")...)
+	}
 	out := make([]string, 0, len(rows))
 	for i, row := range rows {
 		row = strings.TrimRight(row, " ")
@@ -29,7 +35,7 @@ func wrapLine(s string, width, indent int) []string {
 			continue
 		}
 		if i > 0 {
-			row = strings.Repeat(" ", indent) + row
+			row = strings.Repeat(" ", indent) + strings.TrimLeft(row, " ")
 		}
 		out = append(out, row)
 	}

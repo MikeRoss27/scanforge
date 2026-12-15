@@ -330,15 +330,25 @@ func TestRecapPrefersReportFindingTypesOverLiveStream(t *testing.T) {
 	}
 }
 
-func TestPhaseForJoinsMixedWave(t *testing.T) {
-	got := phaseFor([]string{"nmap", "tlsx", "httpx", "screenshot"})
-	if want := "PORTS · WEB SURFACE"; got != want {
-		t.Errorf("phaseFor(mixed) = %q, want %q", got, want)
+func TestNextPhaseOnlyMovesForward(t *testing.T) {
+	ports, web := phaseWeight("PORTS"), phaseWeight("WEB SURFACE")
+	tests := []struct {
+		name    string
+		modules []string
+		shown   int
+		want    string
+	}{
+		{"first wave picks its earliest phase", []string{"nmap", "tlsx", "httpx"}, -1, "PORTS"},
+		{"mixed wave picks the earliest new phase", []string{"nmap", "httpx", "nuclei"}, ports, "WEB SURFACE"},
+		{"wave of already seen phases has no header", []string{"screenshot", "naabu"}, web, ""},
+		{"unknown modules are ignored", []string{"unknown", "nmap"}, -1, "PORTS"},
+		{"only unknown modules", []string{"unknown"}, -1, ""},
 	}
-	if got := phaseFor([]string{"unknown", "nmap"}); got != "PORTS" {
-		t.Errorf("phaseFor ignores unknown modules: got %q", got)
-	}
-	if got := phaseFor([]string{"unknown"}); got != "" {
-		t.Errorf("phaseFor(all unknown) = %q, want empty", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := nextPhase(tt.modules, tt.shown); got != tt.want {
+				t.Errorf("nextPhase(%v, %d) = %q, want %q", tt.modules, tt.shown, got, tt.want)
+			}
+		})
 	}
 }

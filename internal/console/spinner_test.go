@@ -1,6 +1,7 @@
 package console
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestSpinnerOffHasNoPrefix(t *testing.T) {
 
 func TestResolveSpinner(t *testing.T) {
 	cases := map[string]SpinnerStyle{
-		"":         SpinnerForge,
+		"":         SpinnerComet,
 		"forge":    SpinnerForge,
 		"pacman":   SpinnerForge,
 		"smith":    SpinnerForge,
@@ -65,7 +66,7 @@ func TestResolveSpinner(t *testing.T) {
 		"off":      SpinnerOff,
 		"none":     SpinnerOff,
 		"false":    SpinnerOff,
-		"garbage":  SpinnerForge,
+		"garbage":  SpinnerComet,
 		"CHOMP":    SpinnerForge,
 		"  dots  ": SpinnerDots,
 	}
@@ -119,7 +120,7 @@ func TestProgressViewCarriesRealCountsWithSpinner(t *testing.T) {
 func TestStyledSpinnerKeepsDisplayWidth(t *testing.T) {
 	now := fixedClock()
 	th := newTheme(true)
-	for _, style := range []SpinnerStyle{SpinnerForge, SpinnerDots} {
+	for _, style := range []SpinnerStyle{SpinnerForge, SpinnerDots, SpinnerComet} {
 		for i := 0; i < 6; i++ {
 			styled := style.styledFrame(now.Add(time.Duration(i)*spinnerInterval), th)
 			plain := style.frame(now.Add(time.Duration(i) * spinnerInterval))
@@ -131,5 +132,51 @@ func TestStyledSpinnerKeepsDisplayWidth(t *testing.T) {
 				t.Errorf("style %d frame %d lost its color: %q", style, i, styled)
 			}
 		}
+	}
+}
+
+func TestCometSweepsBackAndForth(t *testing.T) {
+	start := time.Unix(0, 0)
+	var heads []int
+	for i := 0; i < 2*(cometTrack-1); i++ {
+		levels := cometLevels(start.Add(time.Duration(i) * spinnerInterval))
+		head := -1
+		for cell, level := range levels {
+			if level == cometHeadLevel {
+				head = cell
+			}
+		}
+		heads = append(heads, head)
+	}
+	want := []int{0, 1, 2, 3, 4, 5, 4, 3, 2, 1}
+	if !reflect.DeepEqual(heads, want) {
+		t.Errorf("head path = %v, want %v", heads, want)
+	}
+	// Moving right at cell 3: the trail sits on cells 2 and 1.
+	levels := cometLevels(start.Add(3 * spinnerInterval))
+	if levels[2] != cometBodyLevel || levels[1] != cometTailLevel || levels[4] != cometTrackLevel {
+		t.Errorf("trail not behind a right-moving head: %v", levels)
+	}
+	// Both walls keep the full trail on the arrival side: no frame where
+	// the comet shrinks to a lone head.
+	for step, want := range map[int][cometTrack]int{
+		0: {cometHeadLevel, cometBodyLevel, cometTailLevel, 0, 0, 0},
+		5: {0, 0, 0, cometTailLevel, cometBodyLevel, cometHeadLevel},
+	} {
+		if got := cometLevels(start.Add(time.Duration(step) * spinnerInterval)); got != want {
+			t.Errorf("wall frame %d = %v, want %v", step, got, want)
+		}
+	}
+	// Moving left at cell 3: the trail sits on cells 4 and 5.
+	levels = cometLevels(start.Add(7 * spinnerInterval))
+	if levels[4] != cometBodyLevel || levels[5] != cometTailLevel || levels[2] != cometTrackLevel {
+		t.Errorf("trail not behind a left-moving head: %v", levels)
+	}
+}
+
+func TestCometFrameWithoutColors(t *testing.T) {
+	frame := SpinnerComet.styledFrame(time.Unix(0, 0).Add(3*spinnerInterval), newTheme(false))
+	if frame != "─━━━── " {
+		t.Errorf("plain comet frame = %q, want %q", frame, "─━━━── ")
 	}
 }

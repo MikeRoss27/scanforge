@@ -23,7 +23,12 @@ func TestVerboseWaveHeadersNeverGoBackwards(t *testing.T) {
 	if strings.Contains(out, "wave 5") {
 		t.Errorf("wave 5 header printed after wave 6:\n%s", out)
 	}
-	if !strings.Contains(out, "WEB SURFACE") {
-		t.Errorf("late phase header lost:\n%s", out)
+	// The late katana batch belongs to an earlier phase: printing its header
+	// after VULNERABILITY ANALYSIS is the back-and-forth this rule removes.
+	if strings.Contains(out, "WEB SURFACE") {
+		t.Errorf("phase header went backwards:\n%s", out)
+	}
+	if !strings.Contains(out, "[RUN] katana") {
+		t.Errorf("late module line lost:\n%s", out)
 	}
 }

@@ -59,6 +59,8 @@ type Renderer struct {
 	tickerStop   chan struct{}
 	volatileRows int
 	volatile     bool // a progress line is currently on screen
+	runDir       string
+	runDirShown  bool // the dry-run `RUN=` line was printed
 }
 
 // New builds a renderer. A nil Out is replaced by a discard writer so tests
@@ -108,7 +110,13 @@ func (r *Renderer) Handle(ev orchestrator.Event) {
 		r.handleWave(e)
 	case orchestrator.ModuleStartEvent:
 		r.progress.start(e.Name, r.clock())
-		r.printEventLocked(r.renderEvent(ev))
+		if lines := r.renderEvent(ev); len(lines) > 0 {
+			r.printEventLocked(lines)
+		} else {
+			// No [RUN] line on a live terminal: the status line itself must
+			// pick up the new module right away.
+			r.redrawVolatileLocked()
+		}
 	case orchestrator.ModuleDoneEvent:
 		r.progress.finish(e.Name)
 		r.printEventLocked(r.renderEvent(ev))
@@ -151,19 +159,21 @@ func (r *Renderer) handleWave(e orchestrator.WaveStartEvent) {
 	if r.verbosity < Normal {
 		return
 	}
-	phase := phaseFor(e.Modules)
-	switch phase {
-	case "":
-		return
-	case r.lastPhase:
-		// The current phase is already on screen; an older pending header
-		// belonged to a wave that never printed anything.
-		r.pendingPhase, r.pendingWave = "", 0
-		return
-	case r.pendingPhase:
-		return
+	// An older pending header belonged to a wave that never printed
+	// anything; this wave decides again from what is already on screen.
+	r.pendingPhase, r.pendingWave = "", 0
+	if phase := nextPhase(e.Modules, r.shownPhaseWeight()); phase != "" {
+		r.pendingPhase, r.pendingWave = phase, e.Wave
 	}
-	r.pendingPhase, r.pendingWave = phase, e.Wave
+}
+
+// shownPhaseWeight is the canonical weight of the last phase header on
+// screen, -1 before the first one.
+func (r *Renderer) shownPhaseWeight() int {
+	if r.lastPhase == "" {
+		return -1
+	}
+	return phaseWeight(r.lastPhase)
 }
 
 // flushPhaseLocked prints the pending phase separator. Callers hold r.mu and
@@ -236,13 +246,36 @@ func (r *Renderer) Error(format string, args ...any) {
 // unwrapped so they remain copy/pasteable; they are a transcript, not events.
 // Printing through the renderer keeps phase headers and the volatile line in
 // sync with the rest of the scan.
+//
+// Run-directory paths make every command several lines long, so they are
+// shortened to $RUN/... after one `RUN=<dir>` assignment line: pasted into a
+// shell in order, the transcript still runs as printed.
 func (r *Renderer) Command(command string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.clearVolatileLocked()
 	r.flushPhaseLocked()
-	_, _ = fmt.Fprintln(r.out, r.th.Accent("$")+" "+r.th.Dim(singleLine(command)))
+	command = singleLine(command)
+	if r.runDir != "" && strings.Contains(command, r.runDir+"/") {
+		if !r.runDirShown {
+			r.runDirShown = true
+			_, _ = fmt.Fprintln(r.out, r.th.Accent("$")+" "+r.th.Dim("RUN="+shellQuote(r.runDir)))
+		}
+		command = strings.ReplaceAll(command, r.runDir+"/", "$RUN/")
+	}
+	_, _ = fmt.Fprintln(r.out, r.th.Accent("$")+" "+r.th.Dim(command))
 	r.redrawVolatileLocked()
+}
+
+// shellQuote single-quotes s when it contains characters a POSIX shell
+// would split or expand.
+func shellQuote(s string) string {
+	if s != "" && strings.IndexFunc(s, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/._-+:@", c))
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Blank writes an empty line without touching the volatile progress line.
@@ -309,11 +342,12 @@ func (r *Renderer) PrintHeader(h RunHeader) {
 	// The module count also lets the volatile line tell when the module on
 	// screen is the last one of the run.
 	r.progress.setExpected(h.Modules)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runDir = strings.TrimSuffix(h.OutputDir, "/")
 	if r.verbosity <= Quiet {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	profile := h.Profile
 	if h.DryRun {
@@ -359,22 +393,34 @@ func (r *Renderer) fieldRows(label, value string) []string {
 // ---------------------------------------------------------------------------
 
 // writeLineLocked writes one line, wrapping it into the terminal width.
-// Event log lines are never wrapped — they are truncated with an ellipsis
-// instead, so one event stays one grep-able line; blocks and sections
-// wrap normally. The check looks through ANSI styling, which colored
-// event lines lead with.
+// Event log lines are truncated with an ellipsis instead, so one event stays
+// one grep-able line — except warnings and errors, whose tail is usually the
+// actionable part ("run `scanforge intel update`") and wraps under the
+// message column. Blocks and sections wrap normally. The checks look through
+// ANSI styling, which colored event lines lead with.
 func (r *Renderer) writeLineLocked(line string) {
 	width := r.term.Width
 	if width <= 0 {
 		width = DefaultWidth
 	}
-	if strings.HasPrefix(ansi.Strip(line), "[") {
+	if plain := ansi.Strip(line); strings.HasPrefix(plain, "[") && !isAlertLine(plain) {
 		_, _ = fmt.Fprintln(r.out, ansi.Truncate(line, width, "…"))
 		return
 	}
 	for _, row := range wrapLine(line, width, eventIndent(line)) {
 		_, _ = fmt.Fprintln(r.out, row)
 	}
+}
+
+// isAlertLine reports whether a plain event line carries the [WRN] or [ERR]
+// tag right after its "[HH:MM:SS] " stamp.
+func isAlertLine(plain string) bool {
+	const stampWidth = len("[15:04:05] ")
+	if len(plain) < stampWidth {
+		return false
+	}
+	rest := plain[stampWidth:]
+	return strings.HasPrefix(rest, "["+TagWarn+"]") || strings.HasPrefix(rest, "["+TagError+"]")
 }
 
 // writeRowsLocked writes pre-built rows, wrapping any line that exceeds
